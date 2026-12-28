@@ -3,6 +3,21 @@
 Settings are stored in `~/.task-stack.settings.yaml`. Edit the file and restart
 the app to apply changes.
 
+On Linux, open **Settings…** from the tray or window, or press **Ctrl+,**.
+Save applies the shortcut, text and tray colors immediately. Cancel leaves
+the file unchanged. The Qt window also supports these optional keys.
+
+```yaml
+show_on_start: false
+remember_geometry: true
+follow_system_size: true
+```
+
+With the default 11 pt setting, automatic sizing uses the larger of 11 pt
+and the desktop size. A custom size disables automatic sizing. Wayland manages
+placement. Disabling geometry persistence clears the previous window geometry.
+Use `--show` to open the window regardless of the startup preference.
+
 ## Hotkey
 
 ```yaml

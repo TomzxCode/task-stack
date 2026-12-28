@@ -7,6 +7,7 @@ The system tray icon provides quick access to common actions.
 | **\<current task\>** | Non-clickable label showing the active task text, or "No tasks" when the stack is empty. |
 | **Open Stack (\<hotkey\>)** | Shows the stack window and brings it to focus. Displays the configured hotkey. |
 | **Mark Done (pop)** | Removes the current task from the top of the stack (soft-delete). Disabled when the stack is empty. |
+| **Settings…** (Linux Qt) | Edit the shortcut, window, text and tray colors. |
 | **Keyboard Shortcuts** | Opens the keyboard shortcuts help dialog. |
 | **Quit** | Exits the application. |
 

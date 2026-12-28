@@ -28,7 +28,7 @@ class WindowGeometry:
                 x=int(d["x"]),
                 y=int(d["y"]),
             )
-        except (KeyError, TypeError, ValueError):
+        except KeyError, TypeError, ValueError:
             return None
 
     def to_geometry_string(self) -> str:
@@ -59,7 +59,7 @@ class IconThreshold:
                 if len(hex_str) == 6:
                     r, g, b = int(hex_str[0:2], 16), int(hex_str[2:4], 16), int(hex_str[4:6], 16)
                     return IconThreshold(min_count=mc, color=(r, g, b))
-        except (KeyError, TypeError, ValueError):
+        except KeyError, TypeError, ValueError:
             pass
         return None
 
@@ -81,6 +81,10 @@ class Settings:
     font_family: str = DEFAULT_FONT_FAMILY
     font_size: int = DEFAULT_FONT_SIZE
     icon_thresholds: list[IconThreshold] | None = None
+
+    show_on_start: bool = False
+    remember_geometry: bool = True
+    follow_system_size: bool = True
 
     def resolved_icon_thresholds(self) -> list[tuple[int, tuple[int, int, int]]]:
         thresholds = self.icon_thresholds or _default_icon_thresholds()
@@ -109,12 +113,19 @@ class Settings:
             if isinstance(fs, (int, float)) and 6 <= int(fs) <= 72
             else DEFAULT_FONT_SIZE,
             icon_thresholds=icon_thresholds,
+            show_on_start=d.get("show_on_start") is True,
+            remember_geometry=d.get("remember_geometry") is not False,
+            follow_system_size=d.get("follow_system_size") is not False
+            and fs in (None, DEFAULT_FONT_SIZE),
         )
 
     def to_dict(self) -> dict:
         return {
             "window": asdict(self.window) if self.window else None,
             "hotkey": self.hotkey,
+            "show_on_start": self.show_on_start,
+            "remember_geometry": self.remember_geometry,
+            "follow_system_size": self.follow_system_size,
             "font_family": self.font_family,
             "font_size": self.font_size,
             "icon_thresholds": [t.to_dict() for t in self.icon_thresholds]
@@ -133,7 +144,7 @@ def load() -> Settings:
     return Settings.from_dict(data) if isinstance(data, dict) else Settings()
 
 
-def save(settings: Settings) -> None:
+def save(settings: Settings) -> bool:
     try:
         _TMP.write_text(
             yaml.safe_dump(
@@ -145,4 +156,5 @@ def save(settings: Settings) -> None:
         )
         os.replace(_TMP, SETTINGS_FILE)
     except OSError:
-        pass
+        return False
+    return True

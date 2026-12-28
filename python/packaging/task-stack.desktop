@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Task Stack
+Comment=Manage the current task and queue
+Exec=task-stack
+Icon=task-stack
+Terminal=false
+Categories=Office;

@@ -61,6 +61,35 @@ uv run task-stack
 The app starts in the menu bar / system tray and the stack window stays hidden
 until you press the hotkey or pick **Open Stack** from the tray menu.
 
+### Linux and KDE Plasma
+
+Linux uses Qt 6 (PySide6 Essentials) by default. Run `uv run task-stack --show`
+to start with the window open. Left-click the tray icon to show the stack and
+right-click for actions. Closing the window keeps the app in the tray.
+Use **Quit** to stop it before starting another instance.
+
+Open **Settings…** in the window or tray, or press **Ctrl+,**. The General
+tab controls the shortcut, startup visibility, remembered geometry and task
+font. The Tray icon tab lets you add and remove color thresholds. Save applies
+changes immediately and writes `~/.task-stack.settings.yaml`. Cancel discards
+changes. The `--show` flag overrides the startup visibility preference.
+
+Qt uses Breeze when the style plugin is available. The Plasma fallback reads
+colors and fonts from `kdeglobals`. The default window font is at least 11 pt.
+Wayland controls window placement and focus. The existing pynput shortcut may
+only work in XWayland applications. The tray works independently of pynput.
+To use the previous Tk interface, run `TASK_STACK_UI=tk uv run task-stack`.
+
+For an optional local launcher, run these commands from `python/` after
+`uv sync` in the same environment as your desktop. Keep the checkout in place.
+
+```bash
+mkdir -p ~/.local/share/applications
+sed "s|^Exec=task-stack|Exec=\"$PWD/.venv/bin/task-stack\"|;s|^Icon=task-stack|Icon=$PWD/packaging/task-stack.svg|" packaging/task-stack.desktop > ~/.local/share/applications/task-stack.desktop
+```
+
+Run the isolated Qt tests with `uv run python -m unittest discover -s tests`.
+
 ### macOS permissions
 
 The global hotkey listener uses `pynput`, which needs both **Accessibility**
@@ -197,7 +226,9 @@ uv run task-stack
 The codebase is small:
 
 - `src/task_stack/__main__.py` — wires everything together.
-- `src/task_stack/app.py` — tray icon and global hotkey listener.
+- `src/task_stack/app.py` — Tk tray and coordinator.
+- `src/task_stack/hotkey_listener.py` — shared listener.
+- `src/task_stack/qt/` — Linux application, tray, theme and stack window.
 - `src/task_stack/window.py` — Tk window UI.
 - `src/task_stack/stack.py` — YAML-backed task store with soft deletes.
 - `src/task_stack/settings.py` — window geometry + hotkey config.
