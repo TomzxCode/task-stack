@@ -2,6 +2,7 @@
 Type=Application
 Name=Task Stack
 Comment=Manage the current task and queue
+Comment[de]=Aktuelle Aufgabe und Warteschlange verwalten
 Exec=task-stack
 Icon=task-stack
 Terminal=false

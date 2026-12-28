@@ -203,3 +203,24 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(fired)
         listener._on_press(keyboard.KeyCode.from_char("b"))
         self.assertTrue(fired)
+
+    def test_plasma_shortcut(self):
+        from task_stack.hotkey import parse
+        from task_stack.qt.plasma import PlasmaShortcut, key_code
+
+        fired = []
+        listener = PlasmaShortcut(lambda: fired.append(True))
+        spec = parse("win+shift+t")
+        self.assertEqual(key_code(spec), Qt.META.value | Qt.SHIFT.value | Qt.Key_T.value)
+        with patch("task_stack.qt.plasma.call") as call:
+            call.return_value = f"([{key_code(spec)}],)"
+            listener.set_shortcut(spec)
+            listener.set_shortcut(spec)
+            self.assertEqual(call.call_count, 1)
+            call.return_value = "([0],)"
+            with self.assertRaises(ValueError):
+                listener.set_shortcut(parse("ctrl+alt+k"))
+            self.assertEqual(listener.code, key_code(spec))
+        listener.pressed("other", "show", 0)
+        listener.pressed("taskstack", "show", 0)
+        self.assertEqual(fired, [True])

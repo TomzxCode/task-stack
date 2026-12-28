@@ -1,3 +1,4 @@
+import subprocess
 from dataclasses import replace
 
 from PySide6.QtCore import Qt
@@ -222,9 +223,14 @@ class Preferences(QDialog):
                 != config.resolved_icon_thresholds()
             ):
                 config.icon_thresholds = thresholds
+            plasma = getattr(self.parent(), "plasma_shortcut", None)
+            if plasma and self.spec:
+                plasma.set_shortcut(self.spec)
             if not settings.save(config):
+                if plasma and self.spec:
+                    plasma.set_shortcut(parse(self.config.hotkey))
                 raise OSError(f"Cannot save {settings.SETTINGS_FILE}")
-        except (ValueError, ImportError, OSError) as exc:
+        except (ValueError, ImportError, OSError, subprocess.SubprocessError) as exc:
             self.error.setText(str(exc))
             self.error.show()
             return

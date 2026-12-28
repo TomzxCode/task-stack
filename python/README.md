@@ -76,17 +76,33 @@ changes. The `--show` flag overrides the startup visibility preference.
 
 Qt uses Breeze when the style plugin is available. The Plasma fallback reads
 colors and fonts from `kdeglobals`. The default window font is at least 11 pt.
-Wayland controls window placement and focus. The existing pynput shortcut may
-only work in XWayland applications. The tray works independently of pynput.
+Wayland controls window placement and focus. On Plasma, Task Stack uses
+KGlobalAccel via `gdbus` for the shortcut. The fallback uses pynput and may
+only work in XWayland applications. Reopening the app on the same session
+bus brings the existing window forward.
 To use the previous Tk interface, run `TASK_STACK_UI=tk uv run task-stack`.
 
-For an optional local launcher, run these commands from `python/` after
-`uv sync` in the same environment as your desktop. Keep the checkout in place.
+#### Install the application launcher
+
+Run the following from the `python/` directory on Linux. For Distrobox, run
+it **inside** the container that should run Task Stack. The container and host
+must share the user data directory.
 
 ```bash
-mkdir -p ~/.local/share/applications
-sed "s|^Exec=task-stack|Exec=\"$PWD/.venv/bin/task-stack\"|;s|^Icon=task-stack|Icon=$PWD/packaging/task-stack.svg|" packaging/task-stack.desktop > ~/.local/share/applications/task-stack.desktop
+./init.sh --dry-run
+./init.sh
 ```
+
+The script uses uv to install a copy in `$XDG_DATA_HOME/task-stack/venv`, adds a launcher and icon
+under `$XDG_DATA_HOME` (default `~/.local/share`), and refreshes the KDE
+application cache if available. Search for **Task Stack** in the application
+menu. The launcher opens the window with `--show`. It does not enable autostart.
+
+Rerun the script after updating the source, then quit and reopen the app.
+The installed copy runs independently of the checkout. Keep the Distrobox
+available if you installed from a container. To install from another checkout, use
+`./init.sh --project-dir "$HOME/code/task-stack/python"`.
+Use `./init.sh --help` for all options.
 
 Run the isolated Qt tests with `uv run python -m unittest discover -s tests`.
 

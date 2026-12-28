@@ -70,6 +70,10 @@ uv sync
 uv run task-stack --show
 ```
 
+To add **Task Stack** to the KDE application menu, run `./init.sh` from
+`python/`. It also supports Distrobox. Use `./init.sh --dry-run` to preview
+the launcher before installing it.
+
 Type a task and press **Enter** to make it current. **Shift+Enter** queues
 it next. Press **Esc** to clear the selection or hide the window. Closing
 the window keeps the app in the tray. Choose **Quit** to stop it.
@@ -78,8 +82,8 @@ For a tray-only start with the default settings, run `uv run task-stack`.
 The default global shortcut is **Ctrl+Shift+T**.
 
 **Wayland note.** The compositor controls window placement and focus.
-The existing `pynput` shortcut may only work while an XWayland app has
-focus. You can always open the stack from the Plasma tray.
+Plasma shortcuts use KGlobalAccel via `gdbus`. The `pynput` fallback may
+only work while an XWayland app has focus. You can always open the stack from the Plasma tray.
 
 To try the previous interface on Linux, quit the running instance first,
 then run `TASK_STACK_UI=tk uv run task-stack` with a Tk-enabled Python.
