@@ -1,3 +1,4 @@
+import os
 import re
 
 from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, QTimer, QUrl, Signal
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import settings, stack
+from .plasma import PlasmaActivation
 from .preferences import Preferences, task_font
 
 
@@ -109,6 +111,12 @@ class StackWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Task Stack")
+        self.plasma_activation = None
+        if (
+            QApplication.platformName().startswith("wayland")
+            and "KDE" in os.getenv("XDG_CURRENT_DESKTOP", "").upper()
+        ):
+            self.plasma_activation = PlasmaActivation(self)
         self.setMinimumSize(320, 160)
         self.tasks = stack.load()
         self.editing = None
@@ -192,6 +200,8 @@ class StackWindow(QWidget):
             self.showNormal()
         self.raise_()
         self.activateWindow()
+        if self.plasma_activation:
+            self.plasma_activation.schedule()
         self.tree.setFocus()
         self.tick()
 

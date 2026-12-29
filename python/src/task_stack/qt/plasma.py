@@ -1,12 +1,16 @@
 """Register the configured key with Plasma, including native Wayland sessions."""
 
+import json
 import os
 import shutil
 import subprocess
+from contextlib import suppress
+from time import monotonic
 
-from PySide6.QtCore import QObject, Slot
-from PySide6.QtDBus import QDBusConnection
+from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtDBus import QDBusConnection, QDBusMessage
 from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QApplication
 
 SERVICE = "org.kde.kglobalaccel"
 ACTION = "['taskstack', 'show', 'Task Stack', 'Open Stack']"
@@ -96,3 +100,97 @@ class PlasmaShortcut(QObject):
 
     def stop(self):
         call("unRegister", ACTION)
+
+
+def _kwin_query(path, interface, method, argument):
+    result = subprocess.check_output(
+        [
+            "busctl",
+            "--user",
+            "--json=short",
+            "call",
+            "org.kde.KWin",
+            path,
+            interface,
+            method,
+            "s",
+            argument,
+        ],
+        timeout=0.5,
+        stderr=subprocess.DEVNULL,
+    )
+    return json.loads(result)["data"][0]
+
+
+def _window_match(title, pid):
+    """Match only the current application's own top-level window."""
+    try:
+        matches = _kwin_query("/WindowsRunner", "org.kde.krunner1", "Match", title)
+        for match_id, caption, *_ in matches:
+            if caption != title or not match_id.startswith("0_{"):
+                continue
+            info = _kwin_query("/KWin", "org.kde.KWin", "getWindowInfo", match_id[2:])
+            if info.get("pid", {}).get("data") == pid:
+                return match_id
+    except OSError, subprocess.SubprocessError, ValueError, TypeError, IndexError, KeyError:
+        return None
+
+
+class PlasmaActivation(QObject):
+    """Use KWin's window switcher if a Wayland activation request lost focus."""
+
+    found = Signal(int, str)
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.request = 0
+        self.deadline = 0
+        self.found.connect(self.activate)
+        self.delay = QTimer(self, singleShot=True)
+        self.delay.timeout.connect(self.lookup)
+
+    def schedule(self):
+        self.request += 1
+        self.deadline = monotonic() + 1
+        self.delay.start(100)
+
+    def needed(self):
+        return (
+            monotonic() < self.deadline
+            and self.window.isVisible()
+            and not self.window.isMinimized()
+            and not self.window.isActiveWindow()
+            and not QApplication.activeModalWidget()
+        )
+
+    def lookup(self):
+        if not self.needed():
+            return
+        bus = QDBusConnection.sessionBus()
+        if not bus.isConnected():
+            return
+        # The bus sees the host PID, unlike os.getpid() inside Distrobox.
+        pid = bus.interface().servicePid(bus.baseService()).value()
+        if not pid:
+            return
+        request, title = self.request, self.window.windowTitle()
+
+        def find():
+            match = _window_match(title, pid)
+            if match:
+                # The window may have been destroyed during the D-Bus query.
+                with suppress(RuntimeError):
+                    self.found.emit(request, match)
+
+        QThreadPool.globalInstance().start(find)
+
+    @Slot(int, str)
+    def activate(self, request, match):
+        if request != self.request or not match or not self.needed():
+            return
+        message = QDBusMessage.createMethodCall(
+            "org.kde.KWin", "/WindowsRunner", "org.kde.krunner1", "Run"
+        )
+        message.setArguments([match, ""])
+        QDBusConnection.sessionBus().asyncCall(message)

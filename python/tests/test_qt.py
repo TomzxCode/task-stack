@@ -224,3 +224,45 @@ class WindowTests(unittest.TestCase):
         listener.pressed("other", "show", 0)
         listener.pressed("taskstack", "show", 0)
         self.assertEqual(fired, [True])
+
+    def test_kwin_matches_own_window_only(self):
+        from task_stack.qt.plasma import _window_match
+
+        matches = [
+            ("0_{other}", "Task Stack"),
+            ("1_{close}", "Task Stack"),
+            ("0_{different}", "Task Stack Settings"),
+            ("0_{ours}", "Task Stack"),
+        ]
+        with patch(
+            "task_stack.qt.plasma._kwin_query",
+            side_effect=[
+                matches,
+                {"pid": {"data": 345}},
+                {"pid": {"data": 678}},
+            ],
+        ) as query:
+            self.assertEqual(_window_match("Task Stack", 678), "0_{ours}")
+            self.assertEqual(query.call_count, 3)
+        with patch("task_stack.qt.plasma._kwin_query", side_effect=FileNotFoundError):
+            self.assertIsNone(_window_match("Task Stack", 678))
+
+    def test_kwin_ignores_outdated_and_hidden_requests(self):
+        from task_stack.qt.plasma import PlasmaActivation
+
+        activation = PlasmaActivation(self.w)
+        activation.schedule()
+        activation.delay.stop()
+        with (
+            patch("task_stack.qt.plasma.QDBusConnection") as dbus,
+            patch.object(self.w, "isActiveWindow", return_value=False),
+        ):
+            activation.activate(0, "0_{old}")
+            self.w.hide()
+            activation.activate(1, "0_{ours}")
+            dbus.sessionBus.assert_not_called()
+            self.w.show()
+            activation.activate(1, "0_{ours}")
+            call = dbus.sessionBus.return_value.asyncCall
+            call.assert_called_once()
+            self.assertEqual(call.call_args.args[0].arguments(), ["0_{ours}", ""])
