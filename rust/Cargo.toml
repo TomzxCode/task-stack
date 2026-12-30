@@ -1,0 +1,36 @@
+[package]
+name = "task-stack"
+version = "0.1.0"
+description = "A persistent task-stack tray app"
+authors = ["task-stack contributors"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "task_stack"
+path = "src/lib.rs"
+
+[[bin]]
+name = "task-stack"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+dirs = "6"
+fontdb = "0.24"
+eframe = { version = "0.32", default-features = false, features = ["glow", "x11", "default_fonts"] }
+global-hotkey = "0.7"
+raw-window-handle = "0.6"
+arboard = "3"
+open = "5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.4", features = ["blocking"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tray-icon = "0.21"
+
+[dev-dependencies]
+tempfile = "3"
