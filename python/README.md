@@ -61,6 +61,51 @@ uv run task-stack
 The app starts in the menu bar / system tray and the stack window stays hidden
 until you press the hotkey or pick **Open Stack** from the tray menu.
 
+### Linux and KDE Plasma
+
+Linux uses Qt 6 (PySide6 Essentials) by default. Run `uv run task-stack --show`
+to start with the window open. Left-click the tray icon to show the stack and
+right-click for actions. Closing the window keeps the app in the tray.
+Use **Quit** to stop it before starting another instance.
+
+Open **Settings…** in the window or tray, or press **Ctrl+,**. The General
+tab controls the shortcut, startup visibility, remembered geometry and task
+font. The Tray icon tab lets you add and remove color thresholds. Save applies
+changes immediately and writes `~/.task-stack.settings.yaml`. Cancel discards
+changes. The `--show` flag overrides the startup visibility preference.
+
+Qt uses Breeze when the style plugin is available. The Plasma fallback reads
+colors and fonts from `kdeglobals`. The default window font is at least 11 pt.
+Wayland controls window placement and focus. On Plasma, Task Stack uses
+KGlobalAccel via `gdbus` for the shortcut. The fallback uses pynput and may
+only work in XWayland applications. Reopening the app on the same session
+bus brings the existing window forward.
+To use the previous Tk interface, run `TASK_STACK_UI=tk uv run task-stack`.
+
+#### Install the application launcher
+
+Run the following from the `python/` directory on Linux. For Distrobox, run
+it **inside** the container that should run Task Stack. The container and host
+must share the user data directory.
+
+```bash
+./init.sh --dry-run
+./init.sh
+```
+
+The script uses uv to install a copy in `$XDG_DATA_HOME/task-stack/venv`, adds a launcher and icon
+under `$XDG_DATA_HOME` (default `~/.local/share`), and refreshes the KDE
+application cache if available. Search for **Task Stack** in the application
+menu. The launcher opens the window with `--show`. It does not enable autostart.
+
+Rerun the script after updating the source, then quit and reopen the app.
+The installed copy runs independently of the checkout. Keep the Distrobox
+available if you installed from a container. To install from another checkout, use
+`./init.sh --project-dir "$HOME/code/task-stack/python"`.
+Use `./init.sh --help` for all options.
+
+Run the isolated Qt tests with `uv run python -m unittest discover -s tests`.
+
 ### macOS permissions
 
 The global hotkey listener uses `pynput`, which needs both **Accessibility**
@@ -197,7 +242,9 @@ uv run task-stack
 The codebase is small:
 
 - `src/task_stack/__main__.py` — wires everything together.
-- `src/task_stack/app.py` — tray icon and global hotkey listener.
+- `src/task_stack/app.py` — Tk tray and coordinator.
+- `src/task_stack/hotkey_listener.py` — shared listener.
+- `src/task_stack/qt/` — Linux application, tray, theme and stack window.
 - `src/task_stack/window.py` — Tk window UI.
 - `src/task_stack/stack.py` — YAML-backed task store with soft deletes.
 - `src/task_stack/settings.py` — window geometry + hotkey config.

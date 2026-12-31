@@ -7,6 +7,7 @@ requires-python = ">=3.14"
 dependencies = [
     "pillow>=12.2.0",
     "pynput>=1.8.1",
+    "pyside6-essentials>=6.10 ; sys_platform == 'linux'",
     "pystray>=0.19.5",
     "pyyaml>=6.0.2",
 ]
@@ -31,3 +32,7 @@ select = ["E", "F", "I"]
 dev = [
     "ruff>=0.15.12",
 ]
+
+[tool.hatch.build.targets.wheel.shared-data]
+"packaging/task-stack.desktop" = "share/applications/task-stack.desktop"
+"packaging/task-stack.svg" = "share/icons/hicolor/scalable/apps/task-stack.svg"
