@@ -8,6 +8,8 @@ use serde_yaml::{Mapping, Value};
 pub const DEFAULT_HOTKEY: &str = "ctrl+shift+t";
 pub const DEFAULT_FONT_FAMILY: &str = "TkDefaultFont";
 pub const DEFAULT_FONT_SIZE: i64 = 11;
+pub const DEFAULT_BACKEND: &str = "local";
+pub const DEFAULT_AGENTIC_API_URL: &str = "http://127.0.0.1:8600";
 
 /// Default thresholds: (min_count, (r, g, b)). Sorted by callers; the first
 /// entry with `count >= min_count` (descending) wins. Count 0 is always grey.
@@ -153,6 +155,8 @@ pub struct Settings {
     pub font_family: String,
     pub font_size: i64,
     pub icon_thresholds: Option<Vec<IconThreshold>>,
+    pub backend: String,
+    pub agentic_api_url: String,
 }
 
 impl Default for Settings {
@@ -163,6 +167,8 @@ impl Default for Settings {
             font_family: DEFAULT_FONT_FAMILY.to_string(),
             font_size: DEFAULT_FONT_SIZE,
             icon_thresholds: None,
+            backend: DEFAULT_BACKEND.to_string(),
+            agentic_api_url: DEFAULT_AGENTIC_API_URL.to_string(),
         }
     }
 }
@@ -221,12 +227,31 @@ impl Settings {
             })
             .filter(|v| !v.is_empty());
 
+        let backend = d
+            .get(Value::from("backend"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_BACKEND)
+            .to_string();
+        let agentic_api_url = d
+            .get(Value::from("agentic_api_url"))
+            .or_else(|| d.get(Value::from("agentic_url")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_AGENTIC_API_URL)
+            .trim_end_matches('/')
+            .to_string();
+
         Settings {
             window,
             hotkey,
             font_family,
             font_size,
             icon_thresholds,
+            backend,
+            agentic_api_url,
         }
     }
 
@@ -252,6 +277,11 @@ impl Settings {
                 ),
                 _ => Value::Null,
             },
+        );
+        m.insert(Value::from("backend"), Value::from(self.backend.clone()));
+        m.insert(
+            Value::from("agentic_api_url"),
+            Value::from(self.agentic_api_url.clone()),
         );
         Value::Mapping(m)
     }

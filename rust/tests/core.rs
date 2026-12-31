@@ -358,6 +358,8 @@ fn settings_defaults_roundtrip_and_validation() {
         assert_eq!(defaults.hotkey, DEFAULT_HOTKEY);
         assert_eq!(defaults.font_family, DEFAULT_FONT_FAMILY);
         assert_eq!(defaults.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(defaults.backend, "local");
+        assert_eq!(defaults.agentic_api_url, "http://127.0.0.1:8600");
         assert_eq!(defaults.window, None);
         assert!(defaults.icon_thresholds.is_none());
 
@@ -372,6 +374,8 @@ fn settings_defaults_roundtrip_and_validation() {
         s.hotkey = "alt+space".to_string();
         s.font_family = "Inter".to_string();
         s.font_size = 14;
+        s.backend = "agentic".to_string();
+        s.agentic_api_url = "http://127.0.0.1:9000".to_string();
         s.icon_thresholds = Some(vec![
             IconThreshold {
                 min_count: 5,
@@ -389,6 +393,8 @@ fn settings_defaults_roundtrip_and_validation() {
         assert!(text.contains("window:"));
         assert!(text.contains("icon_thresholds:"));
         assert!(text.contains("#aabbcc"));
+        assert!(text.contains("backend: agentic"));
+        assert!(text.contains("agentic_api_url: http://127.0.0.1:9000"));
 
         // Invalid values fall back to defaults on load.
         fs::write(
@@ -402,6 +408,16 @@ fn settings_defaults_roundtrip_and_validation() {
         assert_eq!(loaded.font_size, DEFAULT_FONT_SIZE);
         assert_eq!(loaded.window, None);
         assert_eq!(loaded.icon_thresholds, None);
+
+        // `agentic_url` is accepted as an alias and written as `agentic_api_url`.
+        fs::write(
+            home.join(".task-stack.settings.yaml"),
+            "backend: agentic\nagentic_url: http://127.0.0.1:9100/\n",
+        )
+        .unwrap();
+        let loaded = settings::load();
+        assert_eq!(loaded.backend, "agentic");
+        assert_eq!(loaded.agentic_api_url, "http://127.0.0.1:9100");
 
         // Resolved thresholds are sorted ascending and default when absent.
         let mut expected_defaults = DEFAULT_THRESHOLDS.to_vec();

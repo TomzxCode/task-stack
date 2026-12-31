@@ -3,10 +3,13 @@
 //! Linux uses the StatusNotifierItem protocol through `ksni` (pure Rust over
 //! D-Bus). macOS and Windows use the native `tray-icon` crate.
 
+use std::sync::Arc;
+
 use crate::app::AppCoordinator;
+use crate::backend::StackBackend;
 use crate::icon::make_icon;
 use crate::settings;
-use crate::stack::{self, Task};
+use crate::stack::Task;
 
 #[cfg(target_os = "linux")]
 mod platform {
@@ -22,6 +25,7 @@ mod platform {
         hotkey_label: String,
         icon: IconImage,
         sender: std::sync::mpsc::Sender<crate::app::Request>,
+        backend: Arc<dyn StackBackend>,
     }
 
     fn to_argb(icon: &IconImage) -> Vec<u8> {
@@ -40,6 +44,7 @@ mod platform {
             hotkey_label: String,
             sender: std::sync::mpsc::Sender<crate::app::Request>,
             tasks: &[Task],
+            backend: Arc<dyn StackBackend>,
         ) -> Self {
             let mut tray = LinuxTray {
                 count: 0,
@@ -47,6 +52,7 @@ mod platform {
                 hotkey_label,
                 icon: make_icon(0, None),
                 sender,
+                backend,
             };
             tray.set_tasks(tasks);
             tray
@@ -128,7 +134,7 @@ mod platform {
                     label: "Mark Done (pop)".to_string(),
                     enabled: self.count > 0,
                     activate: Box::new(|this: &mut Self, _| {
-                        let (_, tasks) = stack::pop();
+                        let tasks = this.backend.pop();
                         this.set_tasks(&tasks);
                     }),
                     ..Default::default()
@@ -160,12 +166,17 @@ mod platform {
     }
 
     impl TrayApp {
-        pub fn start(coordinator: &AppCoordinator, hotkey_label: &str) -> Option<Self> {
-            let tasks = stack::load();
+        pub fn start(
+            coordinator: &AppCoordinator,
+            hotkey_label: &str,
+            backend: Arc<dyn StackBackend>,
+        ) -> Option<Self> {
+            let tasks = backend.cached();
             let tray = LinuxTray::new(
                 hotkey_label.to_string(),
                 coordinator.sender(),
                 &tasks,
+                backend,
             );
             match tray.spawn() {
                 Ok(handle) => Some(TrayApp { handle }),
@@ -246,13 +257,18 @@ mod platform {
     }
 
     impl TrayApp {
-        pub fn start(coordinator: &AppCoordinator, hotkey_label: &str) -> Option<Self> {
+        pub fn start(
+            coordinator: &AppCoordinator,
+            hotkey_label: &str,
+            backend: Arc<dyn StackBackend>,
+        ) -> Option<Self> {
             let menu_coordinator = coordinator.clone();
+            let menu_backend = Arc::clone(&backend);
             MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
                 match event.id().0.as_str() {
                     "open" => menu_coordinator.request_show(),
                     "pop" => {
-                        let _ = stack::pop();
+                        let _ = menu_backend.pop();
                         menu_coordinator.notify_stack_changed();
                     }
                     "help" => menu_coordinator.request_help(),
@@ -272,7 +288,7 @@ mod platform {
                 }
             }));
 
-            let tasks = stack::load();
+            let tasks = backend.cached();
             let current = tasks.first().map(|t| t.text.clone());
             let (menu, _) = build_menu(current.as_deref(), !tasks.is_empty(), hotkey_label);
             let mut builder = TrayIconBuilder::new()
@@ -332,7 +348,11 @@ mod platform {
     pub struct TrayApp;
 
     impl TrayApp {
-        pub fn start(_coordinator: &AppCoordinator, _hotkey_label: &str) -> Option<Self> {
+        pub fn start(
+            _coordinator: &AppCoordinator,
+            _hotkey_label: &str,
+            _backend: Arc<dyn StackBackend>,
+        ) -> Option<Self> {
             None
         }
         pub fn update(&mut self, _tasks: &[Task]) {}

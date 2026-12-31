@@ -10,10 +10,11 @@ use eframe::egui;
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
+use crate::agentic::AgenticClient;
+use crate::backend::{AgenticBackend, LocalBackend, StackBackend};
 use crate::hotkey::{self, HotkeySpec};
 use crate::macos_permissions;
 use crate::settings;
-use crate::stack;
 use crate::tray::TrayApp;
 use crate::window::StackWindow;
 
@@ -24,6 +25,7 @@ pub enum Request {
     Quit,
     Help,
     StackChanged,
+    RemoteStackChanged,
 }
 
 #[cfg(target_os = "windows")]
@@ -140,6 +142,10 @@ impl AppCoordinator {
     pub fn notify_stack_changed(&self) {
         self.send(Request::StackChanged);
     }
+
+    pub fn notify_remote_stack_changed(&self) {
+        self.send(Request::RemoteStackChanged);
+    }
 }
 
 pub struct HotkeyListener {
@@ -179,7 +185,8 @@ impl HotkeyListener {
             }
         }
 
-        let debug = std::env::var_os("TASK_STACK_DEBUG_HOTKEY").is_some();
+        let debug = std::env::var_os("TASK_STACK_DEBUG_HOTKEY").is_some()
+            || std::env::var_os("AGENTIC_STACK_DEBUG_HOTKEY").is_some();
         if debug {
             eprintln!(
                 "[task-stack] hotkey listener registered for {}",
@@ -235,6 +242,7 @@ pub struct TaskStackApp {
     hotkey_label: String,
     hotkey: Option<HotkeyListener>,
     coordinator: AppCoordinator,
+    backend: Arc<dyn StackBackend>,
 }
 
 impl TaskStackApp {
@@ -253,10 +261,17 @@ impl TaskStackApp {
                 Request::Help => self.window.show_help_dialog(ctx),
                 Request::Quit => self.window.request_quit(ctx),
                 Request::StackChanged => {
-                    let tasks = stack::load();
+                    let tasks = self.backend.cached();
                     if let Some(tray) = self.tray.as_mut() {
                         tray.update(&tasks);
                     }
+                }
+                Request::RemoteStackChanged => {
+                    let tasks = self.backend.cached();
+                    if let Some(tray) = self.tray.as_mut() {
+                        tray.update(&tasks);
+                    }
+                    self.window.apply_external_tasks(tasks);
                 }
             }
         }
@@ -310,15 +325,85 @@ fn native_options(settings: &settings::Settings) -> eframe::NativeOptions {
     }
 }
 
+#[derive(Default)]
+struct BackendArgs {
+    name: Option<String>,
+    api_url: Option<String>,
+}
+
+fn parse_backend_args() -> BackendArgs {
+    let mut parsed = BackendArgs::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--agentic" {
+            parsed.name = Some("agentic".to_string());
+        } else if let Some(value) = arg.strip_prefix("--backend=") {
+            parsed.name = Some(value.to_string());
+        } else if arg == "--backend" {
+            parsed.name = args.next();
+        } else if let Some(value) = arg.strip_prefix("--api-url=") {
+            parsed.api_url = Some(value.to_string());
+        } else if arg == "--api-url" {
+            parsed.api_url = args.next();
+        }
+    }
+    parsed
+}
+
+fn select_backend(
+    args: &BackendArgs,
+    settings: &settings::Settings,
+) -> Arc<dyn StackBackend> {
+    let name = args
+        .name
+        .clone()
+        .or_else(|| std::env::var("TASK_STACK_BACKEND").ok())
+        .unwrap_or_else(|| settings.backend.clone());
+    match name.to_ascii_lowercase().as_str() {
+        "agentic" | "agentic-backend" => {
+            let url = args
+                .api_url
+                .clone()
+                .or_else(|| std::env::var("AGENTIC_API_URL").ok())
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| settings.agentic_api_url.clone())
+                .trim_end_matches('/')
+                .to_string();
+            match AgenticClient::new(url.clone()) {
+                Ok(client) => {
+                    eprintln!("task-stack: using Agentic backend at {url}");
+                    Arc::new(AgenticBackend::new(client))
+                }
+                Err(err) => {
+                    eprintln!(
+                        "task-stack: failed to create Agentic client for {url} ({err}); using local backend"
+                    );
+                    Arc::new(LocalBackend::new())
+                }
+            }
+        }
+        "local" | "" => Arc::new(LocalBackend::new()),
+        other => {
+            eprintln!("task-stack: unknown backend {other:?}; using local backend");
+            Arc::new(LocalBackend::new())
+        }
+    }
+}
+
 pub fn run() -> eframe::Result<()> {
+    let args = parse_backend_args();
     let settings = settings::load();
-    let hotkey_spec = match hotkey::parse(&settings.hotkey) {
+    let backend = select_backend(&args, &settings);
+    let configured_hotkey = std::env::var("AGENTIC_STACK_HOTKEY")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| settings.hotkey.clone());
+    let hotkey_spec = match hotkey::parse(&configured_hotkey) {
         Ok(spec) => spec,
         Err(err) => {
             eprintln!(
-                "task-stack: invalid hotkey {:?} in {} ({}); falling back to {:?}.",
-                settings.hotkey,
-                settings::settings_file().display(),
+                "task-stack: invalid hotkey {:?} ({}); falling back to {:?}.",
+                configured_hotkey,
                 err,
                 settings::DEFAULT_HOTKEY
             );
@@ -340,7 +425,11 @@ pub fn run() -> eframe::Result<()> {
     }
 
     let (coordinator, rx) = AppCoordinator::new();
-    let window = StackWindow::new(settings.clone(), coordinator.clone());
+    let window = StackWindow::new(
+        settings.clone(),
+        coordinator.clone(),
+        Arc::clone(&backend),
+    );
     let options = native_options(&settings);
     let hotkey_spec_for_app = hotkey_spec;
 
@@ -351,6 +440,7 @@ pub fn run() -> eframe::Result<()> {
         hotkey_label,
         hotkey: None,
         coordinator,
+        backend,
     };
 
     eframe::run_native(
@@ -360,8 +450,16 @@ pub fn run() -> eframe::Result<()> {
             app.window.init(cc);
             // Create the tray and global hotkey manager now that the platform
             // event loop is running; macOS and Windows require it on this thread.
-            app.tray = TrayApp::start(&app.coordinator, &app.hotkey_label);
+            app.tray = TrayApp::start(
+                &app.coordinator,
+                &app.hotkey_label,
+                Arc::clone(&app.backend),
+            );
             app.hotkey = HotkeyListener::start(&hotkey_spec_for_app, app.coordinator.clone());
+            let stream_coordinator = app.coordinator.clone();
+            app.backend.start_stream(Arc::new(move || {
+                stream_coordinator.notify_remote_stack_changed();
+            }));
             app.coordinator.wake_ui();
             Ok(Box::new(app))
         }),

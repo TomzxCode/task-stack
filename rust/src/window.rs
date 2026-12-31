@@ -8,6 +8,7 @@ use chrono::Local;
 use eframe::egui::{self, Color32, FontFamily, FontId, Rect, RichText, Stroke};
 
 use crate::app::AppCoordinator;
+use crate::backend::{InsertPosition, StackBackend};
 use crate::settings::{self, Settings, WindowGeometry};
 use crate::stack::{self, Task};
 
@@ -15,6 +16,41 @@ const ROW_HEIGHT: f32 = 28.0;
 const DEFAULT_WIDTH: f32 = 480.0;
 const DEFAULT_HEIGHT: f32 = 360.0;
 const GEOMETRY_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+
+const FIRE_EMOJI_PNG: &[u8] = include_bytes!("../assets/emoji/fire.png");
+const SLEEP_EMOJI_PNG: &[u8] = include_bytes!("../assets/emoji/sleep.png");
+const NOTE_EMOJI_PNG: &[u8] = include_bytes!("../assets/emoji/note.png");
+const EMOJI_SIZE: f32 = 16.0;
+
+fn load_emoji_texture(
+    ctx: &egui::Context,
+    name: &str,
+    bytes: &[u8],
+) -> Option<egui::TextureHandle> {
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    let rgba = image.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba.into_raw());
+    Some(ctx.load_texture(name, color_image, egui::TextureOptions::LINEAR))
+}
+
+fn draw_emoji(
+    painter: &egui::Painter,
+    texture: egui::TextureId,
+    x: f32,
+    center_y: f32,
+) {
+    let rect = Rect::from_min_size(
+        egui::pos2(x, center_y - EMOJI_SIZE / 2.0),
+        egui::vec2(EMOJI_SIZE, EMOJI_SIZE),
+    );
+    painter.image(
+        texture,
+        rect,
+        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
 
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
@@ -236,6 +272,7 @@ enum SubmitPosition {
 
 pub struct StackWindow {
     coordinator: AppCoordinator,
+    backend: Arc<dyn StackBackend>,
     settings: Settings,
 
     tasks: Vec<Task>,
@@ -261,6 +298,9 @@ pub struct StackWindow {
     list_rect: Rect,
 
     bold_font_family: Option<FontFamily>,
+    fire_icon: Option<egui::TextureHandle>,
+    sleep_icon: Option<egui::TextureHandle>,
+    note_icon: Option<egui::TextureHandle>,
     topmost_release_at: Option<Instant>,
     show_help: bool,
     visible: bool,
@@ -275,11 +315,16 @@ pub struct StackWindow {
 }
 
 impl StackWindow {
-    pub fn new(settings: Settings, coordinator: AppCoordinator) -> Self {
+    pub fn new(
+        settings: Settings,
+        coordinator: AppCoordinator,
+        backend: Arc<dyn StackBackend>,
+    ) -> Self {
         let saved_geometry = settings.window;
-        let tasks = stack::load();
+        let tasks = backend.load();
         StackWindow {
             coordinator,
+            backend,
             settings,
             tasks,
             selected: BTreeSet::new(),
@@ -302,6 +347,9 @@ impl StackWindow {
             row_rects: Vec::new(),
             list_rect: Rect::NOTHING,
             bold_font_family: None,
+            fire_icon: None,
+            sleep_icon: None,
+            note_icon: None,
             topmost_release_at: None,
             show_help: false,
             visible: false,
@@ -408,6 +456,18 @@ impl StackWindow {
         }
     }
 
+    fn ensure_emoji_textures(&mut self, ctx: &egui::Context) {
+        if self.fire_icon.is_none() {
+            self.fire_icon = load_emoji_texture(ctx, "emoji-fire", FIRE_EMOJI_PNG);
+        }
+        if self.sleep_icon.is_none() {
+            self.sleep_icon = load_emoji_texture(ctx, "emoji-sleep", SLEEP_EMOJI_PNG);
+        }
+        if self.note_icon.is_none() {
+            self.note_icon = load_emoji_texture(ctx, "emoji-note", NOTE_EMOJI_PNG);
+        }
+    }
+
     fn task_font(&self, size: f32, bold: bool) -> (FontId, bool) {
         if bold {
             if let Some(family) = &self.bold_font_family {
@@ -477,7 +537,7 @@ impl StackWindow {
     }
 
     pub fn refresh(&mut self, tasks: Option<Vec<Task>>) {
-        self.tasks = tasks.unwrap_or_else(stack::load);
+        self.tasks = tasks.unwrap_or_else(|| self.backend.load());
         self.selected.clear();
         self.last_selected.clear();
         self.anchor = None;
@@ -490,6 +550,86 @@ impl StackWindow {
         self.cancel_edit();
         self.filter_text.clear();
         self.entry_text.clear();
+        self.visible_indices = (0..self.tasks.len()).collect();
+        self.row_rects.clear();
+    }
+
+    fn same_snapshot(&self, tasks: &[Task]) -> bool {
+        if tasks.len() != self.tasks.len() {
+            return false;
+        }
+        tasks.iter().zip(&self.tasks).all(|(new, old)| {
+            new.text == old.text
+                && new.description == old.description
+                && new.backend_id() == old.backend_id()
+                && new.execution_count() == old.execution_count()
+                && new.started_at() == old.started_at()
+                && new.last_current() == old.last_current()
+                && (new.duration() - old.duration()).abs() < 0.001
+        })
+    }
+
+    /// Apply a snapshot pushed by a remote backend without discarding the
+    /// selection or in-progress edits when the selected entry still exists.
+    pub fn apply_external_tasks(&mut self, tasks: Vec<Task>) {
+        if self.same_snapshot(&tasks) {
+            return;
+        }
+        let old_tasks = std::mem::take(&mut self.tasks);
+        let id_at = |tasks: &[Task], idx: usize| -> Option<String> {
+            tasks
+                .get(idx)
+                .and_then(|task| task.backend_id().map(str::to_string))
+        };
+        let selected_ids: Vec<Option<String>> =
+            self.selected.iter().map(|&idx| id_at(&old_tasks, idx)).collect();
+        let anchor_id = self.anchor.and_then(|idx| id_at(&old_tasks, idx));
+        let cursor_id = self.cursor.and_then(|idx| id_at(&old_tasks, idx));
+        let desc_id = self
+            .desc_shown_for
+            .and_then(|idx| id_at(&old_tasks, idx));
+        let editing_id = self
+            .editing_index
+            .and_then(|idx| id_at(&old_tasks, idx));
+
+        let find_id = |id: &str, tasks: &[Task]| -> Option<usize> {
+            tasks
+                .iter()
+                .position(|task| task.backend_id() == Some(id))
+        };
+
+        self.tasks = tasks;
+
+        let mut new_selected = BTreeSet::new();
+        let mut selection_ok = true;
+        for id in selected_ids {
+            match id.and_then(|id| find_id(&id, &self.tasks)) {
+                Some(idx) => {
+                    new_selected.insert(idx);
+                }
+                None => {
+                    selection_ok = false;
+                    break;
+                }
+            }
+        }
+        if selection_ok {
+            self.selected = new_selected;
+        } else {
+            self.selected.clear();
+        }
+        self.anchor = anchor_id.and_then(|id| find_id(&id, &self.tasks));
+        self.cursor = cursor_id.and_then(|id| find_id(&id, &self.tasks));
+        self.editing_index = editing_id.and_then(|id| find_id(&id, &self.tasks));
+        if self.editing_index.is_none() {
+            self.entry_text.clear();
+        }
+        self.desc_shown_for = if self.desc_focused_last {
+            desc_id.and_then(|id| find_id(&id, &self.tasks))
+        } else {
+            None
+        };
+        self.last_selected.clear();
         self.visible_indices = (0..self.tasks.len()).collect();
         self.row_rects.clear();
     }
@@ -576,7 +716,7 @@ impl StackWindow {
             .desc_text
             .trim_end_matches('\n')
             .to_string();
-        self.tasks = stack::update_description(idx, &content);
+        self.tasks = self.backend.update_description(idx, &content);
         self.desc_shown_for = None;
     }
 
@@ -629,7 +769,7 @@ impl StackWindow {
                 self.cancel_edit();
                 return;
             }
-            let tasks = stack::update_text(idx, &text);
+            let tasks = self.backend.update_text(idx, &text);
             self.editing_index = None;
             self.tasks = tasks;
             if idx < self.tasks.len() {
@@ -649,11 +789,12 @@ impl StackWindow {
         }
         self.entry_text.clear();
         self.filter_text.clear();
-        self.tasks = match position {
-            SubmitPosition::First => stack::push(&text),
-            SubmitPosition::Next => stack::push_next(&text),
-            SubmitPosition::Last => stack::push_last(&text),
+        let insert_position = match position {
+            SubmitPosition::First => InsertPosition::Top,
+            SubmitPosition::Next => InsertPosition::Next,
+            SubmitPosition::Last => InsertPosition::Last,
         };
+        self.tasks = self.backend.push(&text, insert_position);
         self.selected.clear();
         self.last_selected.clear();
         self.anchor = None;
@@ -897,7 +1038,7 @@ impl StackWindow {
                                         let new_idx = new_idx as usize;
                                         self.save_desc();
                                         self.cancel_edit();
-                                        self.tasks = stack::reorder(sole, new_idx);
+                                        self.tasks = self.backend.reorder(sole, new_idx);
                                         self.selected = BTreeSet::from([new_idx]);
                                         self.anchor = Some(new_idx);
                                         self.cursor = Some(new_idx);
@@ -911,7 +1052,7 @@ impl StackWindow {
                                 if let Some(sole) = sole {
                                     self.save_desc();
                                     self.cancel_edit();
-                                    self.tasks = stack::promote(sole);
+                                    self.tasks = self.backend.promote(sole);
                                     self.selected.clear();
                                     self.anchor = None;
                                     self.cursor = None;
@@ -925,7 +1066,7 @@ impl StackWindow {
                                     self.save_desc();
                                     self.cancel_edit();
                                     let to = self.tasks.len().saturating_sub(1);
-                                    self.tasks = stack::reorder(sole, to);
+                                    self.tasks = self.backend.reorder(sole, to);
                                     self.selected.clear();
                                     self.anchor = None;
                                     self.cursor = None;
@@ -939,7 +1080,7 @@ impl StackWindow {
                                 let min_deleted = *self.selected.iter().next().unwrap();
                                 let indices: HashSet<usize> =
                                     self.selected.iter().copied().collect();
-                                let tasks = stack::remove_many(&indices);
+                                let tasks = self.backend.remove_many(&indices);
                                 self.tasks = tasks;
                                 self.hide_desc_panel();
                                 self.last_selected.clear();
@@ -1117,7 +1258,7 @@ impl StackWindow {
             } else {
                 HashSet::from([src])
             };
-        let (tasks, index_map) = stack::reorder_group(&group, src, target);
+        let (tasks, index_map) = self.backend.reorder_group(&group, src, target);
         self.tasks = tasks;
         let remap = |i: usize| index_map.get(&i).copied().unwrap_or(i);
         self.selected = self.selected.iter().map(|&i| remap(i)).collect();
@@ -1342,7 +1483,7 @@ impl StackWindow {
             exec_texts.push(if task.events.is_empty() {
                 "—".to_string()
             } else {
-                format!("×{}", task.events.len())
+                format!("×{}", task.execution_count())
             });
         }
 
@@ -1359,6 +1500,10 @@ impl StackWindow {
         let lc_col_w = self.measured_col_w(&painter, &lc_texts, lc_min, 8.0, font_size);
         let exec_col_w =
             self.measured_col_w(&painter, &exec_texts, exec_min, 12.0, font_size);
+
+        let fire_icon = self.fire_icon.as_ref().map(egui::TextureHandle::id);
+        let sleep_icon = self.sleep_icon.as_ref().map(egui::TextureHandle::id);
+        let note_icon = self.note_icon.as_ref().map(egui::TextureHandle::id);
 
         let width = list_rect.width();
         let right_pad = 8.0;
@@ -1418,29 +1563,36 @@ impl StackWindow {
                 );
             }
             let indicator_x = idx_x + idx_col_w;
-            // egui's default emoji font is monochrome; tint each indicator
-            // with a role color so it reads in color instead of gray.
-            let (indicator, indicator_color) = if is_current {
-                ("🔥", Color32::from_rgb(255, 105, 30))
+            let indicator_texture = if is_current { fire_icon } else { sleep_icon };
+            if let Some(texture) = indicator_texture {
+                draw_emoji(&painter, texture, indicator_x, mid);
             } else {
-                ("💤", Color32::from_rgb(105, 155, 235))
-            };
-            painter.text(
-                egui::pos2(indicator_x, mid),
-                egui::Align2::LEFT_CENTER,
-                indicator,
-                FontId::proportional((font_size - 1.0).max(8.0)),
-                indicator_color,
-            );
+                let (indicator, indicator_color) = if is_current {
+                    ("🔥", Color32::from_rgb(255, 105, 30))
+                } else {
+                    ("💤", Color32::from_rgb(105, 155, 235))
+                };
+                painter.text(
+                    egui::pos2(indicator_x, mid),
+                    egui::Align2::LEFT_CENTER,
+                    indicator,
+                    FontId::proportional((font_size - 1.0).max(8.0)),
+                    indicator_color,
+                );
+            }
             let note_x = indicator_x + 20.0;
             let text_x = if !task.description.is_empty() {
-                painter.text(
-                    egui::pos2(note_x, mid),
-                    egui::Align2::LEFT_CENTER,
-                    "📝",
-                    FontId::proportional((font_size - 1.0).max(8.0)),
-                    Color32::from_rgb(240, 185, 45),
-                );
+                if let Some(texture) = note_icon {
+                    draw_emoji(&painter, texture, note_x, mid);
+                } else {
+                    painter.text(
+                        egui::pos2(note_x, mid),
+                        egui::Align2::LEFT_CENTER,
+                        "📝",
+                        FontId::proportional((font_size - 1.0).max(8.0)),
+                        Color32::from_rgb(240, 185, 45),
+                    );
+                }
                 note_x + 22.0
             } else {
                 note_x + 2.0
@@ -1472,7 +1624,7 @@ impl StackWindow {
             let exec_text = if task.events.is_empty() {
                 "—".to_string()
             } else {
-                format!("×{}", task.events.len())
+                format!("×{}", task.execution_count())
             };
             let ts_text = stack::format_timestamp(task.started_at(), Some(now));
             let lc_text = stack::format_timestamp(task.last_current(), Some(now));
@@ -1601,6 +1753,7 @@ impl StackWindow {
 
     pub fn ui(&mut self, ctx: &egui::Context) {
         self.apply_theme(ctx);
+        self.ensure_emoji_textures(ctx);
         let theme = self.theme();
         self.release_topmost_if_due(ctx);
 
@@ -1832,6 +1985,25 @@ mod tests {
     }
 
     #[test]
+    fn emoji_assets_are_full_color_pngs() {
+        let mut total_colors = 0;
+        for bytes in [FIRE_EMOJI_PNG, SLEEP_EMOJI_PNG, NOTE_EMOJI_PNG] {
+            let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+                .expect("valid png");
+            let rgba = image.to_rgba8();
+            let mut colors = std::collections::HashSet::new();
+            for pixel in rgba.pixels() {
+                if pixel[3] > 0 {
+                    colors.insert([pixel[0], pixel[1], pixel[2]]);
+                }
+            }
+            assert!(!colors.is_empty(), "emoji should have colored pixels");
+            total_colors += colors.len();
+        }
+        assert!(total_colors > 3, "assets should include multicolor emoji");
+    }
+
+    #[test]
     fn fuzzy_match_orders_characters_case_insensitively() {
         assert!(fuzzy_match("wr", "Write README"));
         assert!(fuzzy_match("", "anything"));
@@ -1851,7 +2023,9 @@ mod tests {
 
         let ctx = egui::Context::default();
         let (coordinator, _rx) = AppCoordinator::new();
-        let mut window = StackWindow::new(settings::Settings::default(), coordinator);
+        let backend = Arc::new(crate::backend::LocalBackend::new());
+        let mut window =
+            StackWindow::new(settings::Settings::default(), coordinator, backend);
         window.show(&ctx);
 
         fn frame(ctx: &egui::Context, window: &mut StackWindow, events: Vec<egui::Event>) {

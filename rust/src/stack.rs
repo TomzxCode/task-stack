@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use chrono::{
     DateTime, Datelike, FixedOffset, Local, NaiveDate, NaiveDateTime, SecondsFormat, Timelike,
@@ -145,6 +146,21 @@ impl Event {
     }
 }
 
+/// Session stats supplied by a remote backend. Local tasks derive the same
+/// values from their stored events.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteStats {
+    pub entry_id: String,
+    pub started_at: Option<Timestamp>,
+    pub last_current: Option<Timestamp>,
+    pub duration: f64,
+    pub execution_count: usize,
+    /// The remote entry is at position 0 with an open session.
+    pub live: bool,
+    /// When the snapshot carrying these stats arrived.
+    pub captured_at: Instant,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
     pub text: String,
@@ -152,6 +168,7 @@ pub struct Task {
     pub deleted_at: Option<Timestamp>,
     pub description: String,
     pub events: Vec<Event>,
+    pub remote: Option<RemoteStats>,
 }
 
 impl Task {
@@ -162,6 +179,7 @@ impl Task {
             deleted_at: None,
             description: String::new(),
             events: Vec::new(),
+            remote: None,
         }
     }
 
@@ -169,17 +187,30 @@ impl Task {
         self.deleted_at.is_some()
     }
 
+    pub fn backend_id(&self) -> Option<&str> {
+        self.remote.as_ref().map(|r| r.entry_id.as_str())
+    }
+
     pub fn started_at(&self) -> Option<Timestamp> {
+        if let Some(remote) = &self.remote {
+            return remote.started_at;
+        }
         self.events.first().map(|e| e.started_at)
     }
 
     pub fn last_current(&self) -> Option<Timestamp> {
+        if let Some(remote) = &self.remote {
+            return remote.last_current;
+        }
         let last = self.events.last()?;
         Some(last.ended_at.unwrap_or(last.started_at))
     }
 
     /// Sum of `ended_at - started_at` across all closed events, in seconds.
     pub fn duration(&self) -> f64 {
+        if let Some(remote) = &self.remote {
+            return remote.duration;
+        }
         let mut total = 0.0;
         for event in &self.events {
             if let Some(ended) = event.ended_at {
@@ -193,6 +224,13 @@ impl Task {
             }
         }
         total
+    }
+
+    pub fn execution_count(&self) -> usize {
+        if let Some(remote) = &self.remote {
+            return remote.execution_count;
+        }
+        self.events.len()
     }
 
     pub fn mark_current(&mut self, now: Timestamp) {
@@ -211,6 +249,16 @@ impl Task {
 
     /// Closed-event duration plus the live stint for the current task.
     pub fn live_duration(&self, now: Timestamp) -> f64 {
+        if let Some(remote) = &self.remote {
+            let mut total = remote.duration;
+            if remote.live {
+                let elapsed = remote.captured_at.elapsed().as_secs_f64();
+                if elapsed > 0.0 {
+                    total += elapsed;
+                }
+            }
+            return total;
+        }
         let mut total = self.duration();
         if let Some(last) = self.events.last() {
             if last.ended_at.is_none() {
@@ -286,6 +334,7 @@ impl Task {
             deleted_at: parse_timestamp(m.get(Value::from("deleted_at"))),
             description,
             events,
+            remote: None,
         })
     }
 }
